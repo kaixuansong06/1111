@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Interactive Lines - Spreading & Bouncing Effect</title>
+  <style>
+    body, html { 
+      margin: 0; 
+      padding: 0; 
+      overflow: hidden; 
+      background: #000; 
+      font-family: Arial, sans-serif;
+    }
+    canvas { 
+      display: block; 
+      cursor: crosshair;
+    }
+    .info {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      color: white;
+      font-size: 12px;
+      opacity: 0.7;
+    }
+  </style>
+</head>
+<body>
+  <div class="info">移动鼠标创建扩散回弹效果</div>
+  <canvas id="canvas"></canvas>
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    let W = canvas.width = window.innerWidth;
+    let H = canvas.height = window.innerHeight;
+    window.addEventListener('resize', () => { 
+      W = canvas.width = window.innerWidth; 
+      H = canvas.height = window.innerHeight; 
+    });
+
+    const lineCount = 120;
+    const spacing = W / lineCount;
+    let lines = [];
+    
+    // Initialize lines with varying thickness
+    for (let i = 0; i < lineCount; i++) {
+      lines.push({
+        x: i * spacing + spacing / 2,
+        offset: 0,
+        velocity: 0,
+        thickness: 1 + Math.random() * 2, // Varying line thickness
+        baseOffset: Math.random() * 2 - 1,
+        targetThickness: 1 + Math.random() * 2,
+        thicknessVelocity: 0
+      });
+    }
+
+    // Physics parameters
+    const spring = 0.15;
+    const damping = 0.88;
+    const influenceRange = 200;
+    const spread = 0.4;
+    const thicknessSpring = 0.1;
+    const thicknessDamping = 0.9;
+
+    let mouse = { x: -1000, y: -1000 };
+    let lastMouse = { x: -1000, y: -1000 };
+    
+    canvas.addEventListener('mousemove', e => { 
+      lastMouse.x = mouse.x;
+      lastMouse.y = mouse.y;
+      mouse.x = e.clientX; 
+      mouse.y = e.clientY; 
+    });
+    canvas.addEventListener('mouseleave', e => { 
+      mouse.x = -1000; 
+      mouse.y = -1000; 
+    });
+
+    // Audio context for sound effects
+    let audioCtx = null;
+    function ensureAudio() { 
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); 
+    }
+    
+    function midiToFreq(m) { 
+      return 440 * Math.pow(2, (m - 69) / 12); 
+    }
+    
+    function playNote(posX, intensity = 1) {
+      ensureAudio();
+      const now = audioCtx.currentTime;
+      const midiLow = 40, midiHigh = 88;
+      const midi = midiLow + (midiHigh - midiLow) * Math.max(0, Math.min(1, posX / W));
+      const freq = midiToFreq(midi);
+      
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      const filter = audioCtx.createBiquadFilter();
+      
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      filter.type = 'lowpass';
+      filter.frequency.value = 2000;
+      
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(audioCtx.destination);
+      
+      const volume = 0.0001 + intensity * 0.15;
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(volume, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.3);
+      
+      osc.start(now);
+      osc.stop(now + 0.31);
+    }
+
+    function applyWave() {
+      const mouseSpeed = Math.sqrt(
+        Math.pow(mouse.x - lastMouse.x, 2) + Math.pow(mouse.y - lastMouse.y, 2)
+      );
+      
+      for (let i = 0; i < lines.length; i++) {
+        let line = lines[i];
+        let dx = line.x - mouse.x;
+        let dist = Math.abs(dx);
+        
+        if (dist < influenceRange) {
+          // Calculate force based on distance and mouse speed
+          let normalizedDist = dist / influenceRange;
+          let force = (1 - normalizedDist) * (1 + mouseSpeed * 0.01);
+          force *= 0.8; // Reduce overall force for smoother effect
+          
+          // Apply horizontal force
+          line.velocity += dx > 0 ? force : -force;
+          
+          // Apply thickness change
+          let thicknessForce = (1 - normalizedDist) * 3;
+          line.thicknessVelocity += thicknessForce;
+          
+          // Play sound when lines are significantly displaced
+          if (dist < 15 && Math.abs(line.velocity) > 0.2) {
+            playNote(line.x, Math.min(1, Math.abs(line.velocity) * 2));
+          }
+        }
+      }
+    }
+
+    function updateLines() {
+      for (let i = 0; i < lines.length; i++) {
+        let line = lines[i];
+        
+        // Apply spring physics to offset
+        line.velocity += -line.offset * spring;
+        line.velocity *= damping;
+        line.offset += line.velocity;
+        
+        // Add subtle base oscillation
+        line.offset += Math.sin(Date.now() / 800 + i * 0.1) * 0.3;
+        
+        // Apply spring physics to thickness
+        line.thicknessVelocity += (line.targetThickness - line.thickness) * thicknessSpring;
+        line.thicknessVelocity *= thicknessDamping;
+        line.thickness += line.thicknessVelocity;
+        
+        // Keep thickness within bounds
+        line.thickness = Math.max(0.5, Math.min(8, line.thickness));
+      }
+
+      // Apply wave propagation between adjacent lines
+      let newOffsets = lines.map(l => l.offset);
+      let newThicknesses = lines.map(l => l.thickness);
+      
+      for (let i = 1; i < lines.length - 1; i++) {
+        // Offset propagation
+        let diffLeft = lines[i - 1].offset - lines[i].offset;
+        let diffRight = lines[i + 1].offset - lines[i].offset;
+        newOffsets[i] += (diffLeft + diffRight) * spread;
+        
+        // Thickness propagation
+        let thicknessDiffLeft = lines[i - 1].thickness - lines[i].thickness;
+        let thicknessDiffRight = lines[i + 1].thickness - lines[i].thickness;
+        newThicknesses[i] += (thicknessDiffLeft + thicknessDiffRight) * spread * 0.3;
+      }
+      
+      // Apply the propagated values
+      for (let i = 1; i < lines.length - 1; i++) {
+        lines[i].offset = newOffsets[i];
+        lines[i].thickness = Math.max(0.5, Math.min(8, newThicknesses[i]));
+      }
+    }
+
+    function draw() {
+      // Create trailing effect
+      ctx.fillStyle = 'rgba(0,0,0,0.08)';
+      ctx.fillRect(0, 0, W, H);
+
+      // Draw lines with varying thickness and glow
+      for (let i = 0; i < lines.length; i++) {
+        let line = lines[i];
+        let glow = Math.min(1, Math.abs(line.offset) / 30);
+        let alpha = 0.3 + glow * 0.7;
+        
+        // Main line
+        ctx.strokeStyle = `rgba(255,255,255,${alpha})`;
+        ctx.lineWidth = line.thickness;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(line.x + line.offset, 0);
+        ctx.lineTo(line.x + line.offset, H);
+        ctx.stroke();
+        
+        // Glow effect for active lines
+        if (glow > 0.3) {
+          ctx.strokeStyle = `rgba(255,255,255,${glow * 0.3})`;
+          ctx.lineWidth = line.thickness * 2;
+          ctx.beginPath();
+          ctx.moveTo(line.x + line.offset, 0);
+          ctx.lineTo(line.x + line.offset, H);
+          ctx.stroke();
+        }
+      }
+
+      requestAnimationFrame(draw);
+    }
+
+    function loop() {
+      applyWave();
+      updateLines();
+      requestAnimationFrame(loop);
+    }
+
+    // Start the animation
+    draw();
+    loop();
+  </script>
+</body>
+</html>
